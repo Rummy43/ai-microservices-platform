@@ -1,25 +1,35 @@
-# Experiment 3 — Consumer Stall: PipelineConsumptionStalled validation on EKS
+# Experiment 3 — Consumer Stall: notification-service consumer absent
 #
 # Steady-state hypothesis: notification-service actively consumes from Kafka.
 #   - All platform alerts INACTIVE before injection
+#   - Consumer-side counters (notifications_sent/duplicate/failed_total) advancing with
+#     outbox_published_total
 #   - kafka_consumergroup_lag{consumergroup="notification-group"} = 0 or draining
+#     (requires the kafka-exporter, which is not yet deployed for MSK on EKS)
 #   - PipelineConsumptionStalled INACTIVE
 #
 # Action: pod-failure on ALL notification-service pods for 10 minutes.
 #   pod-failure replaces the container image with an invalid one — K8s enters a
 #   CrashLoopBackOff cycle for the experiment duration, keeping the consumer absent.
-#   This re-validates the ADR-017 blind-spot fix on a live EKS cluster (previously
-#   live-fired locally 2026-07-16 and on kind 2026-08-10).
+#   This re-runs the ADR-017 stopped-consumer scenario on a live EKS cluster
+#   (previously live-fired locally 2026-07-16 and on kind 2026-08-10).
 #
-# Expected behaviour:
-#   - notification-service consumer group leaves the Kafka consumer group
-#   - kafka-exporter reports broker-side lag accumulating on user-created-topic
-#   - client-side records_lag_max decays to NaN (consumer not fetching — the blind spot)
-#   - PipelineConsumptionStalled fires at exactly the 5m `for:` threshold
+# Prerequisite: drive producer traffic (POST /api/v1/users through the gateway) for the
+#   whole run. PipelineConsumptionStalled is
+#     sum(rate(outbox_published_total[10m])) > 0.05 unless <consumer rates> > 0
+#   It does not read lag; with no events being published its left side is false and it
+#   cannot fire, by design.
+#
+# Expected behaviour (under producer traffic):
+#   - notification-service leaves the Kafka consumer group; scrape target goes down
+#   - TargetDown fires after its 3m `for:`
+#   - client-side records_lag_max is absent/NaN (consumer not running — the ADR-017 blind spot)
+#   - PipelineConsumptionStalled fires at its 5m `for:` threshold
+#   - KafkaBrokerConsumerLagHigh fires once broker-side lag > 1000 for 5m (exporter required)
 #   - Alertmanager routes to SES email receiver
-#   - After chaos ends: pod restarts, consumer reconnects, lag drains to 0, alert resolves
+#   - After chaos ends: pod restarts, consumer reconnects, lag drains, alerts resolve
 #
-# Pass criteria: PipelineConsumptionStalled fires at 5m, SES email delivered, lag drains post-recovery
+# Pass criteria: PipelineConsumptionStalled fires at 5m, SES email delivered, recovery after removal
 #
 # Apply:   kubectl apply -f exp-3-consumer-stall.yaml
 # Monitor: kubectl get podchaos -n chaos-testing

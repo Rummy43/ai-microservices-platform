@@ -1168,11 +1168,11 @@ kubectl exec deploy/user-service -n microservices -- sh -c '
 - ✅ **Chaos Mesh 2.6.3 deployed via ArgoCD** — controller + daemon Running, `chaos-testing` namespace provisioned
 - ✅ **3 chaos experiments executed** on live EKS (`ai-platform-prod`):
   - **Exp 1 — Pod Kill (PASS):** `PodChaos` kills user-service; PENDING outbox rows reprocessed after restart with zero event loss; JVM cold-start bottleneck confirmed at 2m46s
-  - **Exp 2 — Network Delay (PARTIAL):** `NetworkChaos` +500ms latency; p99 rose to 2.8s (5.6× SLO) confirmed in Prometheus; `AvailabilityFastBurn` did not fire — blind spot: burn rate requires sustained real HTTP traffic, not just actuator scrapes
-  - **Exp 3 — Consumer Stall (PARTIAL):** `PodChaos` pod-failure on notification-service; `TargetDown` FIRING confirmed at `namespace="microservices"`; `PipelineConsumptionStalled` did not fire — blind spot: no Kafka lag exporter deployed for MSK (metric absent)
+  - **Exp 2 — Network Delay (PARTIAL):** `NetworkChaos` 500ms fixed delay on user-service; p99 rose from ~1.4s to 2.8–3.2s in Prometheus; `AvailabilityFastBurn` did not fire — blind spot: it is a 5xx error-ratio alert and the platform has no latency alert, and with no user traffic (SLIs exclude actuator scrapes) every request-based SLI had no data
+  - **Exp 3 — Consumer Stall (PARTIAL):** `PodChaos` pod-failure on notification-service; `TargetDown` FIRING confirmed at `namespace="microservices"`; `PipelineConsumptionStalled` did not fire — it needs events being published, and there was no producer traffic; `KafkaBrokerConsumerLagHigh` had no data — no Kafka lag exporter deployed for MSK
 - ✅ **Game-day report** (`docs/game-day/2026-phase11-game-day-report.md`): filled with observations, timestamps, evidence, and three key findings
 - ✅ **SMTP credential gap resolved mid-session**: `alertmanager-smtp-secret` updated with correct 44-char SES SMTP v4 password; `235 Authentication successful` confirmed via direct cluster pod test
-- ✅ **Two engineering findings added** to ADR backlog: (1) SLO burn rate requires real traffic volume; (2) MSK Kafka metrics require kafka-lag-exporter or MSK open monitoring
+- ✅ **Two engineering findings added** to ADR backlog: (1) request-based SLO alerts need user traffic, and latency needs its own burn-rate alert; (2) MSK Kafka metrics require kafka-lag-exporter or MSK open monitoring
 - **Hard problems resolved during game-day**: Chaos Mesh `NetworkChaos direction: from` rejected without targets (→ `direction: to`); Chaos Mesh CRDs exceed 262KB annotation limit (→ `ServerSideApply=true`); Tempo probe port mismatch 3100 vs 3200 (→ probe override under `tempo:` key); SMTP trailing character truncation in K8s secret (→ full 44-char v4 password)
 
 Phase 11 screenshots captured from live EKS run (2026-11-15 re-deploy):

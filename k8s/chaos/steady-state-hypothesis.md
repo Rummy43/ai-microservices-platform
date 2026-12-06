@@ -72,33 +72,38 @@ kubectl port-forward -n monitoring svc/kube-prometheus-stack-prometheus 9090:909
 **File:** `k8s/chaos/experiments/exp-2-network-delay.yaml`
 
 **Steady state:**
-- HTTP p99 latency for user-service < 500ms (PromQL: `histogram_quantile(0.99, ...)`)
+- Latency SLI for user-service (`docs/slo/sli-slo-catalog.md` #4): ≥ 99% of non-actuator requests ≤ 300 ms
+  (recording rule `job:http_latency_over_threshold_ratio:rate5m`)
 - `AvailabilityFastBurn` INACTIVE
 - All platform alerts INACTIVE
+- **Driven traffic running:** `POST /api/v1/users` through the gateway for the whole run. Every HTTP SLI
+  recording rule excludes `uri=~"/actuator.*"`, so with only Prometheus scrapes the latency and error-ratio
+  series have no data and no request-based alert can evaluate.
 
 **Fault injected:**
-- Chaos Mesh `NetworkChaos` adds 500ms fixed latency to all inbound traffic to `user-service`
+- Chaos Mesh `NetworkChaos` adds a 500ms fixed delay to `user-service` pod network traffic
+  (`direction: to`, no target selector)
 
 **Why this matters:**
-- Tests whether the alerting pipeline detects SLO degradation before users notice
-- Verifies the multi-window burn-rate alert (ADR-018) fires within its `for:` window
-- Confirms SES email delivery end-to-end under an active fault condition
+- Tests whether the monitoring stack detects latency degradation before users notice
+- `AvailabilityFastBurn` (ADR-018) is a **5xx error-ratio** alert. A 500ms delay stays well under the
+  gateway's 5s timelimiter, so it produces no 5xx and is not expected to fire. The prod rule set has no
+  latency burn-rate alert — latency is a recording rule only — so this experiment measures the SLI, not an alert
 
 **Expected observations:**
 | Time | Observation |
 |------|-------------|
-| T+0 | Latency injection active; p99 climbs to ~500ms+ on all requests |
-| T+1–2m | AvailabilityFastBurn (14.4x, 5m window) goes pending |
-| T+2–4m | AvailabilityFastBurn FIRING; Alertmanager routes to ses-email |
-| T+2–4m | SES delivers alert email to yara.ramesh92@gmail.com |
+| T+0 | Latency injection active; request latency rises by ≥ 500ms |
+| T+1–5m | `job:http_latency_over_threshold_ratio:rate5m` rises above 0.01 (SLO breached) |
+| T+1–10m | `AvailabilityFastBurn` stays INACTIVE (no 5xx produced) |
 | T+10m | Chaos experiment ends (duration expires) |
-| T+10m+ | Latency recovers; burn rate drops; alert auto-resolves |
+| T+10m+ | Latency SLI recovers to baseline |
 
 **Pass criteria:**
-- [x] Correct alert fires (AvailabilityFastBurn or equivalent latency rule)
-- [x] SES email delivered during FIRING state
-- [x] Alert auto-resolves after chaos is removed
-- [x] No additional unrelated alerts fire (zero false positives)
+- [x] Latency SLI reflects the delay under driven traffic
+- [x] Latency SLI recovers after chaos is removed
+- [x] No unrelated alerts fire (zero false positives)
+- [ ] Latency burn-rate alert fires and SES email delivered — requires a latency burn-rate alert rule (not yet in the prod rule set)
 
 ---
 
@@ -108,7 +113,11 @@ kubectl port-forward -n monitoring svc/kube-prometheus-stack-prometheus 9090:909
 
 **Steady state:**
 - `kafka_consumergroup_lag{consumergroup="notification-group"}` = 0 or actively draining
+  (requires the kafka-exporter — not yet deployed for MSK on EKS)
 - `PipelineConsumptionStalled` INACTIVE
+- **Producer traffic running:** `POST /api/v1/users` through the gateway for the whole run.
+  `PipelineConsumptionStalled` is `sum(rate(outbox_published_total[10m])) > 0.05 unless <consumer rates> > 0`;
+  it does not read lag, and with no events being published it cannot fire, by design
 - `notification-service` pod Running 1/1
 - Kafka consumer group offset advancing
 
@@ -118,8 +127,9 @@ kubectl port-forward -n monitoring svc/kube-prometheus-stack-prometheus 9090:909
 
 **Why this matters:**
 - Re-validates the ADR-017 blind-spot fix (NaN lag metric) on a live EKS cluster
-- The client-side `records_lag_max` decays to NaN when the consumer stops fetching —
-  only the broker-side kafka-exporter metric catches this correctly
+- The client-side `records_lag_max` is absent/NaN when the consumer stops fetching — it is caught by
+  the both-sides flow comparison (`PipelineConsumptionStalled`, needs producer traffic) and by the
+  broker-side kafka-exporter lag (`KafkaBrokerConsumerLagHigh`, needs the exporter)
 - First cloud-environment verification of this alert path (prev: local 2026-07-16, kind 2026-08-10)
 
 **Expected observations:**

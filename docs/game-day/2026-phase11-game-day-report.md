@@ -62,22 +62,26 @@ kubectl apply -f k8s/chaos/experiments/exp-2-network-delay.yaml
 | Timestamp (UTC) | Event |
 |---|---|
 | 2026-11-15 00:51 | NetworkChaos injected: 500ms fixed latency, `direction: to`, all user-service pods |
-| 00:52 | Prometheus: p99 latency user-service jumps from ~1.4s baseline to **2.8–3.2s** (5.6× SLO) |
+| 00:52 | Prometheus: user-service p99 latency rises from ~1.4s to **2.8–3.2s** (query not recorded — see note below) |
 | 00:53 | TargetDown for Tempo transitions to PENDING (pre-existing, not related to Exp 2) |
 | 01:01 | Experiment 2 expires (10m duration); p99 latency recovers to baseline |
 | 01:01 | AvailabilityFastBurn: remained INACTIVE throughout |
 
 **Alert that fired:** TargetDown (pre-existing Tempo scrape failure — unrelated to Exp 2)  
 **AvailabilityFastBurn result:** DID NOT FIRE  
-**Root cause:** Burn rate calculation requires sufficient request volume; only Prometheus actuator scrapes (~2 req/15s) — not enough traffic to reach 14.4× error budget burn rate  
+**Root cause:** Two independent reasons, either sufficient on its own:  
+1. *Wrong detector for the fault.* `AvailabilityFastBurn` is a **5xx error-ratio** alert (`job:http_error_ratio:rate1h > 0.0144 and job:http_error_ratio:rate5m > 0.0144`). A 500ms delay stays well under the gateway's 5s timelimiter, so it produces no 5xx. The prod rule set has **no latency burn-rate alert** — the latency SLI exists only as a recording rule (`job:http_latency_over_threshold_ratio:rate5m`). That it would stay silent even under traffic is inferred from the rule definitions; it was not live-tested.  
+2. *No request traffic.* Every HTTP SLI recording rule excludes `uri=~"/actuator.*"`. The only requests reaching user-service were Prometheus actuator scrapes, so the error-ratio and latency SLI series had no data (absent, or 0/0 = NaN) and no request-based alert could evaluate.  
+
 **SES email delivered:** NO — SMTP credentials broken after account suspension cycle (535 auth error)  
 **Time from injection to p99 spike:** <60s (Prometheus 15s scrape interval)  
 **Time from removal to recovery:** <15s (immediate after experiment expiry)
 
 **Result:** PARTIAL PASS  
 **Notes:**  
-- Latency injection confirmed effective: p99 rose to 2.8s (5.6× SLO of 500ms) ✅  
-- Alerting pipeline gap identified: AvailabilityFastBurn needs sustained HTTP traffic volume to reach burn rate threshold. With only scrape traffic the numerator stays too small. **Action:** add synthetic load generator or lower burn rate window for low-traffic services.  
+- Latency injection took effect: p99 rose from ~1.4s to 2.8–3.2s within 60s and recovered within 15s of expiry ✅  
+- **p99 query not recorded.** The query behind the ~1.4s and 2.8–3.2s figures was not saved. The SLO latency SLI (99% of non-actuator requests ≤ 300 ms, `docs/slo/sli-slo-catalog.md`) excludes actuator requests and had no data, so these figures most likely include actuator scrape requests and are not the SLO SLI. What produced the ~1.4s baseline is unknown.  
+- Alerting gap identified: the platform has a latency SLO but no latency alert, and every request-based SLI is empty without user traffic. **Action:** add a multi-window latency burn-rate alert on `job:http_latency_over_threshold_ratio`, add a synthetic traffic source so request-based SLIs have data in idle periods, and re-run Exp 2 under driven traffic.  
 - SMTP credentials gap: access key rotation across terraform destroy/apply cycles invalidates the K8s secret. `update-endpoints.ps1` must be run after every `terraform apply` to re-seed `alertmanager-smtp-secret`. Added to Phase 11 runbook.
 
 ---
@@ -99,15 +103,15 @@ kubectl apply -f k8s/chaos/experiments/exp-3-consumer-stall.yaml
 | 00:34 | notification-service pod transitions to 0/1 (container process killed by chaos daemon) |
 | 00:37 | TargetDown alert goes PENDING (3m `for:` duration) |
 | 00:37+ | TargetDown FIRING (2) — notification-service added to firing instances |
-| 00:34 | Kafka consumer lag accumulation began (no broker-side metric visible) |
+| 00:34 | Consumer lag not measurable — no Kafka lag exporter on EKS; no producer traffic was running |
 | 00:44 | Experiment expires (10m duration); notification-service recovers |
-| — | PipelineConsumptionStalled: DID NOT FIRE (no MSK broker metrics in Prometheus) |
+| — | PipelineConsumptionStalled: DID NOT FIRE (no events were being published) |
 
 **TargetDown alert fired:** YES — `job="notification-service"`, `namespace="microservices"`, `severity="page"`, active 10m+  
 **PipelineConsumptionStalled:** DID NOT FIRE  
-**Root cause:** No Kafka JMX or MSK exporter deployed — `kafka_consumergroup_lag` metric not available. The alert rule evaluates `NaN < 1000` which is always false.  
+**Root cause:** `PipelineConsumptionStalled` is `sum(rate(outbox_published_total[10m])) > 0.05 unless (consumer-side rates) > 0`. It does not read consumer lag; it fires only when events are being published and nothing consumes them. With no user traffic during the game-day, `outbox_published_total` was not advancing, so the left side was false and the rule could not fire — by design. Separately, `KafkaBrokerConsumerLagHigh` had no data because no Kafka lag exporter is deployed for MSK on EKS (`kafka_consumergroup_lag` absent).  
 **SES email delivered:** NO — same SMTP credential issue as Exp 2  
-**Drain time after recovery:** Unmeasurable (no lag metric)
+**Drain time after recovery:** Not measured (no lag metric, no producer traffic)
 
 **PromQL evidence captured:**
 ```promql
@@ -121,7 +125,8 @@ kafka_consumergroup_lag{consumergroup="notification-group"} → no data
 **Result:** PARTIAL PASS  
 **Notes:**  
 - TargetDown correctly fires for notification-service when pod-failure chaos is active — scrape liveness acts as a safety net ✅  
-- MSK gap confirmed: no Kafka exporter deployed for EKS. `PipelineConsumptionStalled` and `KafkaConsumerLagHigh` cannot fire without broker-side metrics. **Action:** deploy [kafka-lag-exporter](https://github.com/seglo/kafka-lag-exporter) or [MSK Prometheus integration](https://docs.aws.amazon.com/msk/latest/developerguide/open-monitoring.html) in Phase 12.
+- Pipeline stall path not exercised: `PipelineConsumptionStalled` needs producer traffic to evaluate, and there was none. **Action:** re-run Exp 3 under driven `POST /api/v1/users` traffic.  
+- MSK gap confirmed: no Kafka lag exporter deployed for EKS, so `KafkaBrokerConsumerLagHigh` has no data series. (Client-side `KafkaConsumerLagHigh` is absent whenever the consumer pod is down, by design.) **Action:** deploy [kafka-lag-exporter](https://github.com/seglo/kafka-lag-exporter) or [MSK Prometheus integration](https://docs.aws.amazon.com/msk/latest/developerguide/open-monitoring.html) in Phase 12.
 
 ---
 
@@ -136,7 +141,7 @@ kafka_consumergroup_lag{consumergroup="notification-group"} → no data
 **Key findings:**
 
 1. **JVM cold-start is the recovery bottleneck (Exp 1):** 2m46s downtime is dominated by Spring Boot startup, not K8s scheduling. GraalVM native-image or pre-warmed pods would halve this. Priority for HA improvement.
-2. **Alerting pipeline has two blind spots (Exp 2+3):** (a) SLO burn rate alerts require real HTTP traffic volume — actuator scrapes alone are insufficient. (b) Kafka consumer stall alerts require a broker-side metrics exporter — client-side `records_lag_max` is `NaN` when the consumer is dead.
+2. **The alert suite is silent without traffic (Exp 2+3):** (a) all request-based SLIs exclude actuator scrapes, so with no user traffic they have no data; and the platform has a latency SLO but no latency alert — `AvailabilityFastBurn` measures 5xx only. (b) `PipelineConsumptionStalled` needs events being published to evaluate, and the broker-side lag exporter that would back `KafkaBrokerConsumerLagHigh` is missing on EKS. Exp 2 and Exp 3 did not fire for the same underlying reason: no traffic. Only `TargetDown`, which needs no traffic, fired.
 3. **SMTP credential lifecycle gap:** K8s `alertmanager-smtp-secret` is not automatically refreshed when Terraform rotates the SES IAM access key. After every `terraform apply`, the `update-endpoints.ps1` runbook step must be executed. The 103.7% notification failure rate would leave all alerts silently undelivered in production.
 
 ---
@@ -177,8 +182,9 @@ kafka_consumergroup_lag{consumergroup="notification-group"} → no data
 |---|---|---|
 | P0 | SMTP fix applied mid-session (trailing char truncation in secret — fixed). Add `update-endpoints.ps1` to post-apply runbook to prevent recurrence | Done |
 | P0 | Fix Tempo scrape port: `kube-prometheus-stack` ServiceMonitor needs port 3200 not 3100 | Ramesh |
-| P1 | Deploy Kafka lag exporter for MSK to enable `PipelineConsumptionStalled` and `KafkaConsumerLagHigh` | Phase 12 |
-| P1 | Add traffic generator or lower burn window threshold so `AvailabilityFastBurn` fires with real traffic | Phase 12 |
+| P1 | Deploy Kafka lag exporter for MSK to enable `KafkaBrokerConsumerLagHigh` | Phase 12 |
+| P1 | Add a synthetic traffic source; re-run Exp 2 and Exp 3 under driven traffic | Phase 12 |
+| P1 | Add a multi-window latency burn-rate alert on `job:http_latency_over_threshold_ratio` | Phase 12 |
 | P2 | Investigate GraalVM native-image compilation to reduce JVM cold-start below 60s | Backlog |
 
 ---
