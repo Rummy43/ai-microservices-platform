@@ -20,6 +20,8 @@ import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -55,6 +57,7 @@ class ActorPropagationFlowTest {
     @Test
     void actorHeadersFlowThroughToPersistedNotificationLog() {
         when(processedEventRepository.existsByEventId(any())).thenReturn(false);
+        when(processedEventRepository.claim(any(), any(), any(), anyInt(), anyLong())).thenReturn(1);
 
         consumerService.consume(
                 sampleEvent(),
@@ -67,6 +70,7 @@ class ActorPropagationFlowTest {
         );
 
         NotificationLog saved = captureSavedLog();
+        assertThat(saved.getStatus()).isEqualTo("SENT");
         assertThat(saved.getActorUsername()).isEqualTo("alice");
         assertThat(saved.getActorEmail()).isEqualTo("alice@example.com");
         assertThat(saved.getActorRoles()).isEqualTo("USER,ADMIN");
@@ -75,6 +79,7 @@ class ActorPropagationFlowTest {
     @Test
     void identityContextIsClearedAfterProcessing() {
         when(processedEventRepository.existsByEventId(any())).thenReturn(false);
+        when(processedEventRepository.claim(any(), any(), any(), anyInt(), anyLong())).thenReturn(1);
 
         consumerService.consume(
                 sampleEvent(),
@@ -90,6 +95,7 @@ class ActorPropagationFlowTest {
     @Test
     void missingActorHeadersPersistNullActor() {
         when(processedEventRepository.existsByEventId(any())).thenReturn(false);
+        when(processedEventRepository.claim(any(), any(), any(), anyInt(), anyLong())).thenReturn(1);
 
         consumerService.consume(
                 sampleEvent(),
