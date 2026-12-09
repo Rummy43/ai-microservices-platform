@@ -18,6 +18,8 @@ bin/
 
 # --- Artifacts ---
 **/*.jar
+# Gradle wrappers must be committed or a fresh clone can't build
+!**/gradle/wrapper/gradle-wrapper.jar
 **/*.war
 **/*.zip
 **/*.tar.gz
