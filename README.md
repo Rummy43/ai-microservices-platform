@@ -705,8 +705,9 @@ The platform degrades gracefully and recovers automatically under three failure 
                    ▼
         ┌─────────────────────────────┐
         │   API Gateway               │
-        │   ① RateLimitFilter (429)   │  Resilience4j RateLimiter — 20 req/s,
-        │   ② JWT validation          │  runs BEFORE security: floods are shed
+        │   ① Per-IP limit (429)      │  50 req/s per client address, BEFORE
+        │   ② JWT validation          │  security: floods are shed cheaply
+        │   ②b Per-user limit (429)   │  20 req/s per token subject
         │   ③ CircuitBreaker filter   │  userServiceCB / notificationServiceCB
         │      └─ fallback → 503      │  fail-fast + Retry-After when open
         │   ④ Retry filter (GET 5xx)  │  idempotent reads only
@@ -728,7 +729,7 @@ The platform degrades gracefully and recovers automatically under three failure 
 | Layer | Mechanism | Configuration | Failure Behavior |
 |-------|-----------|---------------|------------------|
 | Gateway → downstream | Resilience4j circuit breakers (`userServiceCB`, `notificationServiceCB`) | 10-call sliding window, opens at 50% failures (min 5 calls), 10s open, auto half-open with 3 probes, 5s time limit | Fast 503 JSON fallback with `Retry-After`; open breaker rejects without network calls |
-| Public API edge | Resilience4j rate limiter (`public-api`) | 20 req/s, zero wait | 429 + `Retry-After: 1`; runs before JWT validation so floods don't burn crypto cycles; actuator exempt so probes/scrapes never throttle |
+| Public API edge | Two keyed token-bucket layers (Resilience4j limiter per key): **per client IP** before JWT validation, **per user** (token subject) after it | 50 req/s per IP, 20 req/s per user, zero wait; idle buckets evicted after 60s, at most 100k tracked keys per layer | 429 + `Retry-After: 1`. One client exhausting its bucket does not affect anyone else; floods are shed before JWT validation; actuator exempt. Limits are per gateway replica (a cluster-wide limit would need a shared store such as Redis) |
 | Gateway reads | Route `Retry` filter | 3 attempts, `SERVER_ERROR` series, **GET only** | Transparent retry of idempotent reads; writes are never retried at the edge (outbox owns write reliability) |
 | Outbox publishing | Persistent state-machine retry | Max 5 attempts, then `FAILED` | Event returns to `PENDING` (`outbox_retried_total`); broker outages never lose events |
 | Kafka consumption | `@RetryableTopic` non-blocking retries | 4 attempts, 2s/4s/8s exponential backoff | Main topic stays unblocked while failures replay on retry topics |
@@ -742,7 +743,8 @@ The platform degrades gracefully and recovers automatically under three failure 
 | `resilience4j_circuitbreaker_state{state}` | gateway | 1 on the active state (closed/open/half_open) per breaker |
 | `resilience4j_circuitbreaker_calls_seconds_count{kind}` | gateway | Calls by outcome (successful/failed/ignored) |
 | `resilience4j_circuitbreaker_not_permitted_calls_total` | gateway | Requests rejected while the breaker was open |
-| `resilience4j_ratelimiter_available_permissions` | gateway | Remaining tokens in the current 1s window |
+| `gateway_ratelimit_rejected_total{layer,reason}` | gateway | Requests answered 429, by layer (`client_ip` / `user`) |
+| `gateway_ratelimit_tracked_keys{layer}` | gateway | Clients currently holding a bucket (bounded) |
 | `outbox_retried_total` | user-service | Transient publish failures sent back to `PENDING` |
 | `spring_kafka_listener_seconds_count{name=~".*retry.*"}` | notification-service | Per-retry-topic delivery attempts |
 | `notifications_dlt_total` | notification-service | Events that exhausted all retries |
@@ -771,10 +773,13 @@ curl localhost:8082/actuator/health/liveness
 
 # Circuit breaker state + rate limiter
 curl -s localhost:8082/actuator/prometheus | grep resilience4j_circuitbreaker_state
-curl -s localhost:8082/actuator/prometheus | grep resilience4j_ratelimiter
+curl -s localhost:8082/actuator/prometheus | grep gateway_ratelimit
 
-# Trip the rate limiter (40 rapid requests → mix of passed + 429)
-curl -s -o /dev/null -w "%{http_code}\n" "http://localhost:8082/api/v1/users?burst=[1-40]" | sort | uniq -c
+# Trip the per-IP limit: 60 rapid anonymous requests from one (simulated) client address
+# → 50×401 + 10×429. A user at another address is unaffected → 200.
+# (X-Forwarded-For is honoured from trusted local/internal proxies only.)
+curl -s -o /dev/null -w "%{http_code}\n" -H "X-Forwarded-For: 203.0.113.66" "http://localhost:8082/api/v1/users?burst=[1-60]" | sort | uniq -c
+curl -s -o /dev/null -w "%{http_code}\n" localhost:8082/api/v1/users -H "Authorization: Bearer $TOKEN"
 
 # DLT / retry counters
 curl -s localhost:8081/actuator/prometheus | grep -E "notifications_dlt_total|notifications_failed_total"

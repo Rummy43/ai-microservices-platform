@@ -40,14 +40,14 @@
       ]
     },
     {
-      "title": "Rate Limiter (public-api)",
+      "title": "Rate Limiter (429s by layer, tracked clients)",
       "type": "timeseries",
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "gridPos": { "h": 8, "w": 12, "x": 12, "y": 8 },
       "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
       "targets": [
-        { "expr": "resilience4j_ratelimiter_available_permissions{name=\"public-api\"}", "legendFormat": "available permissions" },
-        { "expr": "resilience4j_ratelimiter_waiting_threads{name=\"public-api\"}", "legendFormat": "waiting threads" }
+        { "expr": "sum by (layer) (rate(gateway_ratelimit_rejected_total[1m]))", "legendFormat": "429/s ({{layer}})" },
+        { "expr": "gateway_ratelimit_tracked_keys", "legendFormat": "tracked clients ({{layer}})" }
       ]
     },
     {

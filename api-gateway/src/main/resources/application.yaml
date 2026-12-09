@@ -1,5 +1,8 @@
 server:
   port: 8082
+  # Honour X-Forwarded-For only from trusted (internal) proxies, so behind the ALB
+  # getRemoteAddr() is the real client and the per-IP limit is per client, not per ALB node.
+  forward-headers-strategy: native
 
 spring:
   application:
@@ -81,13 +84,17 @@ resilience4j:
         baseConfig: default
       notificationServiceCB:
         baseConfig: default
-  ratelimiter:
-    instances:
-      public-api:
-        limitForPeriod: 20
-        limitRefreshPeriod: 1s
-        timeoutDuration: 0
-        registerHealthIndicator: false
+
+gateway:
+  rate-limit:
+    client-ip:            # before authentication, per source address
+      limit-for-period: ${RATE_LIMIT_IP_PER_SECOND:50}
+      refresh-period: 1s
+    user:                 # after authentication, per token subject
+      limit-for-period: ${RATE_LIMIT_USER_PER_SECOND:20}
+      refresh-period: 1s
+    max-keys: 100000
+    idle-ttl: 60s
 
 management:
   endpoints:
