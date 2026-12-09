@@ -1,5 +1,11 @@
 package com.ramesh.user_service.kafka;
 
+import org.springframework.kafka.support.SendResult;
+import java.time.Duration;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import com.ramesh.events.UserCreatedEvent;
 import com.ramesh.user_service.common.CorrelationConstants;
 import com.ramesh.user_service.common.IdentityHeaders;
@@ -20,6 +26,7 @@ import java.nio.charset.StandardCharsets;
 public class EventPublisher {
 
     private static final String TOPIC = "user-created-topic";
+    private static final Duration ACK_TIMEOUT = Duration.ofSeconds(30);
 
     private final KafkaTemplate<String, Object> kafkaTemplate;
 
@@ -52,33 +59,44 @@ public class EventPublisher {
                 addHeader(record, IdentityHeaders.KAFKA_USER_ROLES, actor.rolesAsString());
             }
 
-            kafkaTemplate.send(record)
-                    .whenComplete((result, ex) -> {
-                        try {
-                            if (traceId != null) {
-                                MDC.put(CorrelationConstants.TRACE_ID, traceId);
-                            }
-
-                            if (ex != null) {
-                                log.error("Failed to publish UserCreatedEvent | traceId: {} | userId: {} | email: {} | error: {}",
-                                        traceId, event.getId(), event.getEmail(), ex.getMessage(), ex);
-                            } else {
-                                log.info("Successfully published UserCreatedEvent | traceId: {} | userId: {} | email: {} | partition: {} | offset: {}",
-                                        traceId,
-                                        event.getId(),
-                                        event.getEmail(),
-                                        result.getRecordMetadata().partition(),
-                                        result.getRecordMetadata().offset());
-                            }
-                        } finally {
-                            MDC.remove(CorrelationConstants.TRACE_ID);
-                        }
-                    });
-
+            // Wait for the broker's acknowledgement. The caller (the outbox publisher) marks
+            // the row PUBLISHED only if this returns normally; any failure propagates so the
+            // row is retried. A retry after an ambiguous failure can create a duplicate, which
+            // the idempotent consumer absorbs: at-least-once, never silently dropped.
+            SendResult<String, Object> result = awaitAck(kafkaTemplate.send(record), event);
+            try {
+                if (traceId != null) {
+                    MDC.put(CorrelationConstants.TRACE_ID, traceId);
+                }
+                log.info("Successfully published UserCreatedEvent | traceId: {} | userId: {} | email: {} | partition: {} | offset: {}",
+                        traceId,
+                        event.getId(),
+                        event.getEmail(),
+                        result.getRecordMetadata().partition(),
+                        result.getRecordMetadata().offset());
+            } finally {
+                MDC.remove(CorrelationConstants.TRACE_ID);
+            }
         } catch (Exception ex) {
             log.error("Exception while preparing UserCreatedEvent for userId: {} | error: {}",
                     event.getId(), ex.getMessage(), ex);
             throw ex;
+        }
+    }
+
+    private SendResult<String, Object> awaitAck(CompletableFuture<SendResult<String, Object>> future,
+                                                UserCreatedEvent event) {
+        try {
+            return future.get(ACK_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
+        } catch (ExecutionException ex) {
+            throw new IllegalStateException("Kafka did not acknowledge UserCreatedEvent " + event.getEventId()
+                    + ": " + ex.getCause().getMessage(), ex.getCause());
+        } catch (TimeoutException ex) {
+            throw new IllegalStateException("No Kafka acknowledgement within " + ACK_TIMEOUT.toSeconds()
+                    + "s for UserCreatedEvent " + event.getEventId(), ex);
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Interrupted while awaiting Kafka acknowledgement", ex);
         }
     }
 

@@ -15,6 +15,8 @@ import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import org.apache.kafka.clients.producer.RecordMetadata;
+import org.apache.kafka.common.TopicPartition;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
@@ -62,10 +64,12 @@ class EventPublisherActorHeaderTest {
     }
 
     private void stubSend() {
-        // Never-completing future: the publisher attaches a whenComplete callback
-        // we don't need to run for header assertions.
-        CompletableFuture<SendResult<String, Object>> pending = new CompletableFuture<>();
-        when(kafkaTemplate.send(any(ProducerRecord.class))).thenReturn(pending);
+        // Complete the send like a broker acknowledgement: the publisher now waits for it.
+        when(kafkaTemplate.send(any(ProducerRecord.class))).thenAnswer(inv -> {
+            ProducerRecord<String, Object> sent = inv.getArgument(0);
+            RecordMetadata metadata = new RecordMetadata(new TopicPartition(sent.topic(), 0), 0L, 0, 0L, 0, 0);
+            return CompletableFuture.completedFuture(new SendResult<>(sent, metadata));
+        });
     }
 
     private ProducerRecord<String, Object> captureRecord() {

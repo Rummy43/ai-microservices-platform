@@ -1,22 +1,29 @@
 package com.ramesh.user_service;
 
-import com.ramesh.events.UserCreatedEvent;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.kafka.core.KafkaTemplate;
-import org.springframework.test.context.ActiveProfiles;
-import org.springframework.test.context.TestPropertySource;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
+import org.testcontainers.junit.jupiter.Container;
+import org.testcontainers.junit.jupiter.Testcontainers;
+import org.testcontainers.mysql.MySQLContainer;
 
-@SpringBootTest
-@ActiveProfiles("test")
+/**
+ * Boots the full application context against a real MySQL (Liquibase changelog
+ * included), so the test needs no locally running database. No broker is started:
+ * this test checks wiring and schema, not messaging.
+ */
+@Testcontainers
+@SpringBootTest(properties = {
+        "spring.kafka.bootstrap-servers=localhost:1",
+        "spring.kafka.admin.fail-fast=false"
+})
 class UserServiceApplicationTests {
 
-	@MockitoBean
-	private KafkaTemplate<String, UserCreatedEvent> kafkaTemplate;
+    @Container
+    @ServiceConnection
+    static MySQLContainer mysql = new MySQLContainer("mysql:8.0");
 
-	@Test
-	void contextLoads() {
-	}
-
+    @Test
+    void contextLoads() {
+    }
 }
