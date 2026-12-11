@@ -336,6 +336,7 @@ Notification Service (PostgreSQL)
 
 - Implemented processed event tracking in Notification Service
 - Uses unique `eventId` to detect duplicate events
+- Claims the `eventId` first (`INSERT … ON CONFLICT DO NOTHING`) and sends only if the claim wins, so two instances receiving the same event send once (`IdempotencyRaceIT`)
 - Stores processed events in PostgreSQL for persistence
 - Applies application-level and database-level safeguards
 - Prevents duplicate notifications under retry or re-delivery scenarios
