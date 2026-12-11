@@ -82,6 +82,25 @@ groups:
           description: "outbox_published_total is advancing while all consumer-side processing counters are flat or absent — the async pipeline is stalled end-to-end."
           runbook: "docs/runbooks/pipeline-stall.md"
 
+      # Broker-side progress check (kafka-exporter). The broker knows the consumer group's
+      # committed offset whether or not the consumer is alive, so this needs nothing from
+      # the consumer: there is work waiting (lag > 0) and the committed offset has not moved
+      # for 5 minutes. delta(), not rate(): committed offsets are gauges sampled from the
+      # broker, and we want "did it move at all", not a per-second rate.
+      - alert: KafkaConsumerGroupNotProgressing
+        expr: |
+          sum by (consumergroup, topic) (kafka_consumergroup_lag{consumergroup="notification-group", topic="user-created-topic"}) > 0
+          and
+          sum by (consumergroup, topic) (delta(kafka_consumergroup_current_offset{consumergroup="notification-group", topic="user-created-topic"}[5m])) == 0
+        for: 2m
+        labels:
+          severity: page
+          slo: pipeline_flow
+        annotations:
+          summary: "{{ $labels.consumergroup }} has {{ $value }} records waiting and has committed nothing for 5m"
+          description: "Broker-side: lag on {{ $labels.topic }} is above zero and the group's committed offset has not advanced. The consumer is dead, paused or stuck."
+          runbook: "docs/runbooks/pipeline-stall.md"
+
       # A dead scrape target silences ALL of its metrics — every gauge/counter-based
       # alert for that service goes blind simultaneously. This is the backstop.
       - alert: TargetDown

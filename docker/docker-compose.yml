@@ -114,6 +114,20 @@ services:
     command:
       - "--config.file=/etc/alertmanager/alertmanager.yml"
 
+  # Broker-side consumer-group offsets and lag. Reads committed offsets from the broker,
+  # so it keeps reporting when the consumer itself is dead, paused or wedged
+  # (the client-side records-lag-max metric goes NaN in exactly those cases).
+  kafka-exporter:
+    image: danielqsj/kafka-exporter:v1.9.0
+    container_name: kafka-exporter
+    command:
+      - "--kafka.server=kafka:29092"
+    ports:
+      - "9308:9308"
+    depends_on:
+      - kafka
+    restart: unless-stopped
+
   tempo:
     image: grafana/tempo:latest
     container_name: tempo
