@@ -9,8 +9,9 @@ spring:
       auto-offset-reset: earliest
       key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
       value-deserializer: io.confluent.kafka.serializers.KafkaAvroDeserializer
-      properties:
-        spring.kafka.listener.ack-mode: record
+      # Bounded batch: with the AI read timeout below, the worst case per poll stays
+      # under max.poll.interval.ms (checked at startup by AiClientConfig).
+      max-poll-records: 20   # 20 × 5 s read timeout = 100 s worst case, under half of the 300 s poll interval
     producer:
       key-serializer: org.apache.kafka.common.serialization.StringSerializer
       value-serializer: io.confluent.kafka.serializers.KafkaAvroSerializer
@@ -19,6 +20,10 @@ spring:
       specific.avro.reader: true
     listener:
       type: single
+      # Commit after each record, so a consumer that gets stuck holds at most one
+      # uncommitted record. (Previously set under consumer.properties, where Kafka
+      # ignored it and the default BATCH mode applied.)
+      ack-mode: record
       missing-topics-fatal: false
       observation-enabled: false
     admin:
@@ -88,6 +93,11 @@ info:
 ai:
   service:
     url: ${AI_SERVICE_URL:http://localhost:8083}
+    # Enrichment is optional (a fallback message exists), so it must never stall the
+    # consumer. A hung AI dependency used to hold each record for 360 s, past Kafka's
+    # 300 s poll interval: the consumer was evicted from its group while still running.
+    connect-timeout: ${AI_CONNECT_TIMEOUT:2s}
+    read-timeout: ${AI_READ_TIMEOUT:5s}
 
 logging:
   pattern:

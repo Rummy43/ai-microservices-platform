@@ -39,6 +39,8 @@ dependencies {
 	//implementation 'org.flywaydb:flyway-core:10.10.0'
 	implementation 'org.springframework.boot:spring-boot-starter-actuator'
 	implementation 'io.micrometer:micrometer-registry-prometheus'
+	implementation 'io.github.resilience4j:resilience4j-circuitbreaker:2.3.0'
+	implementation 'io.github.resilience4j:resilience4j-micrometer:2.3.0'
 	implementation 'net.logstash.logback:logstash-logback-encoder:8.0'
 	implementation 'org.flywaydb:flyway-database-postgresql:10.10.0'
 	implementation("io.confluent:kafka-avro-serializer:7.5.0")
