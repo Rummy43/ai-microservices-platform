@@ -139,6 +139,26 @@ spec:
             description: "{{ $value | humanize }} unread records on the broker. Unlike the client-side metric, this fires even when the consumer process is stopped. Current lag: {{ $value }}."
             runbook: "docs/runbooks/consumer-lag.md"
 
+        # Broker-side progress: work is waiting (lag > 0) and the group's committed offset
+        # has not moved in 5 minutes. Both halves come from the broker via kafka-exporter,
+        # so this pages whether the consumer is dead, paused or alive-but-stuck (a stuck
+        # consumer that still finishes a record now and then keeps PipelineConsumptionStalled
+        # quiet). delta(), not rate(): committed offsets are gauges. Same rule as the
+        # compose stack (docker/prometheus/rules/slo-alert-rules.yml).
+        - alert: KafkaConsumerGroupNotProgressing
+          expr: |
+            sum by (consumergroup, topic) (kafka_consumergroup_lag{consumergroup="notification-group", topic="user-created-topic"}) > 0
+            and
+            sum by (consumergroup, topic) (delta(kafka_consumergroup_current_offset{consumergroup="notification-group", topic="user-created-topic"}[5m])) == 0
+          for: 2m
+          labels:
+            severity: page
+            slo: pipeline_flow
+          annotations:
+            summary: "{{ $labels.consumergroup }} has {{ $value }} records waiting and has committed nothing for 5m"
+            description: "Broker-side: lag on {{ $labels.topic }} is above zero and the group's committed offset has not advanced. The consumer is dead, paused or stuck."
+            runbook: "docs/runbooks/pipeline-stall.md"
+
         # Both-sides flow comparison — absent-safe, fires on a completely stalled pipeline.
         # Verified by injection 2026-07-16: consumer paused → client lag NaN → this alert
         # fired at exactly the 5m `for:` while KafkaConsumerLagHigh produced zero series.
