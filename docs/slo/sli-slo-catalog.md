@@ -92,7 +92,7 @@ Backlog *count* (#6) catches "a lot stuck"; backlog *age* (#7) catches "a little
 3. Record chosen targets + the baseline evidence here (replace each ⚠), then generate Prometheus **recording rules** for the ratios (cheap burn-rate evaluation) and the multi-window burn-rate **alert rules** — the next two backlog items.
 
 ## 6. Error-budget framing (feeds the burn-rate alerts)
-For a ratio SLO of `X%` over 28d, the error budget is `(100 − X)%` of valid events. Example: gateway availability 99.9% ⇒ 0.1% budget ⇒ ~43 min/28d of "all requests failing" equivalent. Burn-rate alerts fire on *fast* consumption of that budget (e.g., 2% in 1h) rather than on a raw threshold — page on trajectory, not on a single bad scrape.
+For a ratio SLO of `X%` over 28d, the error budget is `(100 − X)%` of valid events. Example: gateway availability 99.9% ⇒ 0.1% budget ⇒ ~40 min/28d of "all requests failing" equivalent. Burn-rate alerts fire on *fast* consumption of that budget (e.g., 2% in 1h) rather than on a raw threshold — page on trajectory, not on a single bad scrape.
 
 ## 7. Baseline evidence (2026-07-17) — targets finalized
 
